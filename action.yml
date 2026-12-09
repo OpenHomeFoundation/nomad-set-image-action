@@ -19,7 +19,9 @@ inputs:
   task:
     description: >-
       Name of the task whose image is swapped, on every task group that
-      contains it.
+      contains it. A comma-separated list (e.g. `server,migrate`) swaps every
+      named task in one submission, for tasks that must run the same image,
+      such as a prestart migration and the server it guards.
     required: false
     default: server
   nomad-addr:
@@ -74,29 +76,42 @@ runs:
         NOMAD_TASK: ${{ inputs.task }}
         IMAGE_REF: ${{ inputs.image }}
       run: |
-        echo "Deploying $IMAGE_REF to task '$NOMAD_TASK' of job '$NOMAD_JOB' at $NOMAD_ADDR"
+        # `task` is one name or a comma-separated list; blanks around names
+        # are ignored.
+        tasks=$(jq -rn --arg t "$NOMAD_TASK" \
+          '$t | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | join(",")')
+        if [ -z "$tasks" ]; then
+          echo "::error::Input 'task' names no task; nothing deployed."
+          exit 1
+        fi
 
-        # Fetch the running job and swap only the target task's image on
-        # every group. Everything else set by whoever owns the job spec is
-        # preserved because we round-trip the live spec rather than
-        # re-rendering it.
+        echo "Deploying $IMAGE_REF to task(s) '$tasks' of job '$NOMAD_JOB' at $NOMAD_ADDR"
+
+        # Fetch the running job and swap only the named tasks' images on
+        # every group, in one submission. Everything else set by whoever owns
+        # the job spec is preserved because we round-trip the live spec rather
+        # than re-rendering it.
         nomad job inspect "$NOMAD_JOB" \
-          | jq --arg img "$IMAGE_REF" --arg task "$NOMAD_TASK" '
-              .Job.TaskGroups |= map(
-                .Tasks |= map(
-                  if .Name == $task then .Config.image = $img else . end
+          | jq --arg img "$IMAGE_REF" --arg tasks "$tasks" '
+              ($tasks | split(",")) as $names
+              | .Job.TaskGroups |= map(
+                  .Tasks |= map(
+                    if (.Name as $n | $names | index($n)) != null
+                    then .Config.image = $img else . end
+                  )
                 )
-              )
               | { Job: .Job }
             ' > "$RUNNER_TEMP/job.json"
 
-        # Refuse to submit a spec the swap didn't touch — a task-name typo
-        # would otherwise resubmit the job unchanged and report success.
-        swapped=$(jq --arg img "$IMAGE_REF" \
-          '[.Job.TaskGroups[].Tasks[] | select(.Config.image == $img)] | length' \
-          "$RUNNER_TEMP/job.json")
-        if [ "$swapped" -eq 0 ]; then
-          echo "::error::No task named '$NOMAD_TASK' in job '$NOMAD_JOB' — nothing to deploy."
+        # Refuse to submit a spec the swap didn't fully touch: a task-name typo
+        # would otherwise resubmit the job with that task unchanged and report
+        # success.
+        missing=$(jq -r --arg img "$IMAGE_REF" --arg tasks "$tasks" '
+            ($tasks | split(",")) - [.Job.TaskGroups[].Tasks[] | select(.Config.image == $img) | .Name]
+            | join(", ")
+          ' "$RUNNER_TEMP/job.json")
+        if [ -n "$missing" ]; then
+          echo "::error::No task named '$missing' in job '$NOMAD_JOB'; nothing deployed."
           exit 1
         fi
 

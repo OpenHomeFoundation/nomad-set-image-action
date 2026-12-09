@@ -5,8 +5,8 @@ Composite GitHub Action that rolls a new container image out to a running
 [Tailscale](https://tailscale.com/) — Nomad's answer to
 `kubectl set image` + wait-for-rollout.
 
-It fetches the live job spec, swaps only the target task's image on every
-task group that has it, and resubmits. Everything else in the spec is
+It fetches the live job spec, swaps only the target tasks' image on every
+task group that has them, and resubmits. Everything else in the spec is
 round-tripped untouched — so if the job is owned by configuration management
 (e.g. an Ansible role that injects secret env vars), a deploy made here never
 loses that config and, conversely, must not try to re-render it.
@@ -44,7 +44,7 @@ jobs:
 | --- | --- | --- | --- |
 | `image` | yes | — | Fully-qualified image reference to deploy (`registry/name:tag`). |
 | `job` | yes | — | Name of the Nomad job to update. |
-| `task` | no | `server` | Task whose image is swapped, on every group that contains it. |
+| `task` | no | `server` | Task whose image is swapped, on every group that contains it. A comma-separated list (`server,migrate`) swaps each named task in one submission. |
 | `nomad-addr` | yes | — | Nomad HTTP API address, reached over the tailnet. |
 | `nomad-token` | yes | — | Nomad ACL token allowed to submit the job. |
 | `nomad-version` | no | `2.1.1` | Nomad CLI version to install. |
@@ -67,4 +67,8 @@ jobs:
   scheduled job (OHF's infrastructure-ansible does, so its converges never
   revert a deploy made here).
 - The action fails rather than resubmitting an unchanged spec when no task
-  matches `task` — a typo can't silently "deploy" nothing.
+  matches `task` — a typo can't silently "deploy" nothing. With a list, every
+  name must match.
+- Tasks that must run the same image, such as a prestart migration and the
+  server it guards, belong in one `task` list: separate calls would roll the
+  job twice, the first time with mismatched images.
